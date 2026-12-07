@@ -12,7 +12,7 @@ import tempfile
 from dataclasses import dataclass
 from fractions import Fraction
 
-from audio import mux_review_audio, review_audio, verify_review_audio
+from audio import audio_copy_window, audio_window, mux_review_audio, review_audio, verify_review_audio
 from prepare import tool
 
 import numpy as np
@@ -29,7 +29,7 @@ class Master:
     height: int
     fps: Fraction
     frames: int
-    audio: int
+    audio_codecs: tuple[str, ...]
 
     @property
     def duration(self):
@@ -76,7 +76,8 @@ def read_master(path):
         raise ValueError('Master timing is not consistent with a constant frame rate')
     if not zero_based:
         raise ValueError('Master video and container must start at timestamp zero (as workflow masters do)')
-    return Master(width, height, fps, count, sum(s['codec_type'] == 'audio' for s in streams))
+    audio_codecs = tuple(s.get('codec_name', '') for s in streams if s['codec_type'] == 'audio')
+    return Master(width, height, fps, count, audio_codecs)
 
 
 def seconds(text):
@@ -165,7 +166,7 @@ class Projector:
         return self.shifted, self.my
 
 
-def render(source, output, master, first, stop, angles):
+def render(source, output, master, first, stop, angles, adjust_review_audio=False):
     import cv2 as cv
 
     count = stop - first
@@ -177,18 +178,22 @@ def render(source, output, master, first, stop, angles):
                        '-fps_mode', 'passthrough', '-pix_fmt', 'bgr24', '-f', 'rawvideo', '-']
     encode = ffmpeg + ['-n', '-f', 'rawvideo', '-pixel_format', 'bgr24', '-video_size', f'{W}x{H}',
                        '-framerate', fps, '-i', 'pipe:0']
-    if master.audio:
-        # Audio remains on the same zero-based master clock. Shift by the chosen
-        # source boundary, not STARTPTS, which would erase intentional audio delay.
-        encode += ['-i', str(source)]
-    encode += ['-map', '0:v:0']
-    audio_filters = [review_audio(source, track, first / master.fps, stop / master.fps)
-                     for track in range(master.audio)]
-    if audio_filters:
-        for track, chain in enumerate(audio_filters):
-            encode += ['-map', f'1:a:{track}', f'-filter:a:{track}', chain]
-        encode += ['-c:a', 'aac', '-b:a', '192k']
-    encode += ['-c:v', 'libx264', '-preset', 'fast', '-crf', '17', '-pix_fmt', 'yuv420p',
+    start, end = first / master.fps, stop / master.fps
+    audio_filters = []
+    audio_output = []
+    if master.audio_codecs:
+        if set(master.audio_codecs) == {'aac'} and not adjust_review_audio:
+            encode += [*audio_copy_window(start, end), '-i', str(source)]
+            audio_output = ['-map', '1:a', '-c:a', 'copy', '-use_editlist', '1']
+        else:
+            encode += ['-i', str(source)]
+            for track in range(len(master.audio_codecs)):
+                chain = (review_audio(source, track, start, end) if adjust_review_audio
+                         else audio_window(start, end))
+                audio_filters.append(chain)
+                audio_output += ['-map', f'1:a:{track}', f'-filter:a:{track}', chain]
+            audio_output += ['-c:a', 'aac', '-b:a', '192k']
+    encode += ['-map', '0:v:0', *audio_output, '-c:v', 'libx264', '-preset', 'fast', '-crf', '17', '-pix_fmt', 'yuv420p',
                '-map_metadata', '-1', '-map_chapters', '-1', '-movflags', '+faststart']
     projector = Projector(master.width, master.height)
     size = master.width * master.height * 3
@@ -220,14 +225,15 @@ def render(source, output, master, first, stop, angles):
                 child.wait()
         streams = probe(staged)['streams']
         audio_count = sum(s['codec_type'] == 'audio' for s in streams)
-        if audio_count == len(audio_filters):
+        if adjust_review_audio and audio_count == len(audio_filters):
             mux_review_audio(staged, source, audio_filters, faststart=True)
         video = [s for s in streams if s['codec_type'] == 'video']
         if len(video) != 1 or (video[0]['width'], video[0]['height']) != (W, H) or spherical(video[0]):
             raise RuntimeError('Output verification failed: wrong geometry or unexpected spherical tag')
         if Fraction(video[0]['avg_frame_rate']) != master.fps or int(video[0]['nb_frames']) != count:
             raise RuntimeError('Output verification failed: wrong frame rate or frame count')
-        verify_review_audio(staged, audio_count)
+        if adjust_review_audio:
+            verify_review_audio(staged, audio_count)
         os.link(staged, output)
 
 
@@ -240,6 +246,8 @@ def main():
         parser.add_argument(f'--{name}', type=float, help=f'static {name} in degrees (default: {default:g})')
     parser.add_argument('--start', help='inclusive start in source seconds (default: 0)')
     parser.add_argument('--end', help='exclusive end in source seconds (default: end of master)')
+    parser.add_argument('--review-audio', action='store_true',
+                        help='measure audio and attenuate loud tracks for review')
     parser.add_argument('--dry-run', action='store_true', help='probe, validate, and calculate camera motion; do not decode or write media')
     args = parser.parse_args()
     try:
@@ -271,7 +279,8 @@ def main():
             mode = 'static'
         angles = frame_angles(evaluate, first, stop, master.fps)
         count = stop - first
-        print(f'Master: {master.width}x{master.height}, tagged equirectangular, {master.frames} frames, {master.audio} audio track(s)')
+        print(f'Master: {master.width}x{master.height}, tagged equirectangular, {master.frames} frames, '
+              f'{len(master.audio_codecs)} audio track(s)')
         print(f'Portrait: {W}x{H} @ {master.fps} fps; source frames [{first}, {stop}), {count} frames, {float(count / master.fps):.6f}s')
         print(f'Camera: {mode}; degrees (yaw / pitch / roll / hfov; yaw/roll interpolated as written)')
         print(f'  Source seconds [{float(first / master.fps):.9f}, {float(stop / master.fps):.9f})')
@@ -283,7 +292,7 @@ def main():
         if args.dry_run:
             print('Dry run complete: no frames decoded, no files written.')
         else:
-            render(source, output, master, first, stop, angles)
+            render(source, output, master, first, stop, angles, args.review_audio)
             print('Portrait written and video dimensions, frame count, and frame rate verified.')
     except (ValueError, OSError, RuntimeError, csv.Error, KeyError) as exc:
         parser.exit(1, f'reframe: {exc}\n')

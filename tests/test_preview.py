@@ -1,5 +1,6 @@
 import csv
 from fractions import Fraction
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -7,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from audio import audio_window, mux_review_audio, review_audio, true_peak, verify_review_audio
+from audio import audio_copy_window, audio_window, mux_review_audio, review_audio, true_peak, verify_review_audio
 from workflow import gravity_csv, lens_spec, preview_range
 
 
@@ -123,6 +124,32 @@ class PreviewTest(unittest.TestCase):
 
 
 class ReviewAudioTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'requires FFmpeg and FFprobe')
+    def test_preview_audio_copy_preserves_aac_packets_after_seek(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        source, clipped = root / 'source.mp4', root / 'clipped.mp4'
+        ffmpeg = ['ffmpeg', '-nostdin', '-hide_banner', '-v', 'error']
+        subprocess.run(ffmpeg + [
+            '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=3', '-c:a', 'aac', str(source),
+        ], check=True)
+        start, end = Fraction('0.701'), Fraction('1.802')
+        subprocess.run(ffmpeg + [*audio_copy_window(start, end), '-i', str(source),
+                                  '-map', '0:a:0', '-c:a', 'copy', '-use_editlist', '1', str(clipped)], check=True)
+
+        def packet_hashes(path):
+            hashes = subprocess.check_output([
+                'ffprobe', '-v', 'error', '-select_streams', 'a:0', '-show_packets',
+                '-show_data_hash', 'sha256', '-show_entries', 'packet=data_hash', '-of', 'json', str(path),
+            ], text=True)
+            return [packet['data_hash'] for packet in json.loads(hashes)['packets']]
+
+        original, excerpt = packet_hashes(source), packet_hashes(clipped)
+        self.assertGreater(len(excerpt), 40)
+        self.assertLess(len(excerpt), len(original))
+        first = original.index(excerpt[0])
+        self.assertGreater(first, 0)
+        self.assertEqual(excerpt, original[first:first + len(excerpt)])
+
     def test_constant_gain_preserves_window_and_only_attenuates_loud_audio(self):
         start, end = Fraction(1001, 30000), Fraction(12012, 1000)
         window = audio_window(start, end)

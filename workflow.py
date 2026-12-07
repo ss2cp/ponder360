@@ -12,7 +12,7 @@ import re
 import subprocess
 import sys
 
-from audio import mux_review_audio, review_audio, verify_review_audio
+from audio import audio_copy_window, mux_review_audio, review_audio, verify_review_audio
 from prepare import DUAL_DIMENSIONS, FPS, PACKED_DIMENSIONS, require, tool
 
 ROOT = Path(__file__).resolve().parent
@@ -101,7 +101,7 @@ def gravity_csv(source, output, count, first=0, stop=None):
     output.write_text(''.join(' '.join(map(str, row)) + '\n' for row in values[first:stop]))
 
 
-def verify(output, source, count, width, preview):
+def verify(output, source, count, width, preview, adjust_review_audio=False):
     tracks = streams(output)
     video = next(track for track in tracks if track['codec_type'] == 'video')
     require((video['width'], video['height'], int(video['nb_frames']), Fraction(video['r_frame_rate']))
@@ -112,8 +112,9 @@ def verify(output, source, count, width, preview):
     if preview:
         audio = [track for track in tracks if track['codec_type'] == 'audio']
         require(len(audio) == 1 and audio[0]['codec_name'] == 'aac', 'preview AAC track missing')
-        verify_review_audio(output, 1)
-        print('Verified preview projection, frame count, frame rate and audio headroom', flush=True)
+        if adjust_review_audio:
+            verify_review_audio(output, 1)
+        print('Verified preview projection, frame count and frame rate', flush=True)
         return
 
     def audio_hash(path):
@@ -126,7 +127,7 @@ def verify(output, source, count, width, preview):
     print('Verified projection, frame count, frame rate, and source audio', flush=True)
 
 
-def render(name, lens00, lens10, output, first, stop, width, preview):
+def render(name, lens00, lens10, output, first, stop, width, preview, adjust_review_audio=False):
     ffmpeg = tool('ffmpeg')
     binary = ROOT / 'bin/stitch'
     if not binary.is_file() or binary.stat().st_mtime < (ROOT / 'stitch.cpp').stat().st_mtime:
@@ -141,10 +142,16 @@ def render(name, lens00, lens10, output, first, stop, width, preview):
               f'{float(seek):.12f}', ffmpeg]
     if lens10 is None:
         stitch.append('packed')
+    audio_input = []
     audio = ['-c:a', 'copy']
     if preview:
-        filters = review_audio(lens00, 0, first / FPS, stop / FPS)
-        audio = ['-af', filters, '-c:a', 'aac', '-b:a', '192k']
+        start, end = first / FPS, stop / FPS
+        if adjust_review_audio:
+            filters = review_audio(lens00, 0, start, end)
+            audio = ['-af', filters, '-c:a', 'aac', '-b:a', '192k']
+        else:
+            audio_input = audio_copy_window(start, end)
+            audio += ['-use_editlist', '1']
     if not preview and lens10:
         video = ['-c:v', 'hevc_videotoolbox', '-b:v', '95M', '-tag:v', 'hvc1']
     else:
@@ -153,7 +160,7 @@ def render(name, lens00, lens10, output, first, stop, width, preview):
             video += ['-maxrate', '50M', '-bufsize', '100M']
     encoded = output / 'encoded.mp4'
     encode = [ffmpeg, '-nostdin', '-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'rgb24',
-              '-s', f'{width}x{height}', '-r', str(FPS), '-i', '-', '-i', str(lens00),
+              '-s', f'{width}x{height}', '-r', str(FPS), '-i', '-', *audio_input, '-i', str(lens00),
               '-map', '0:v:0', '-map', '1:a:0', '-map_metadata', '-1', '-map_chapters', '-1',
               *audio, '-vf', 'scale=out_color_matrix=bt709:out_range=limited,format=yuv420p',
               '-color_primaries', 'bt709', '-colorspace', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv',
@@ -164,7 +171,7 @@ def render(name, lens00, lens10, output, first, stop, width, preview):
         finally:
             process.stdout.close()
         require(process.wait() == 0, 'stitcher did not finish')
-    if preview:
+    if preview and adjust_review_audio:
         mux_review_audio(encoded, lens00, [filters])
     resolution = '5.7K' if lens10 else '4K'
     label = f'preview {first}-{stop-1}' if preview else f'{resolution} full 360'
@@ -173,7 +180,7 @@ def render(name, lens00, lens10, output, first, stop, width, preview):
     tagged = output / '.tagged.mp4'
     try:
         subprocess.run([sys.executable, str(ROOT / 'tag.py'), str(encoded), str(tagged)], check=True)
-        verify(tagged, lens00, count, width, preview)
+        verify(tagged, lens00, count, width, preview, adjust_review_audio)
         os.link(tagged, master)
     finally:
         tagged.unlink(missing_ok=True)
@@ -203,12 +210,15 @@ def main():
     mode.add_argument('--preview', action='store_true', help='render a tagged 1440×720 excerpt')
     parser.add_argument('--start-frame', type=int, help='zero-based first preview frame (default: 0)')
     parser.add_argument('--frames', type=int, help='preview frame count (default: up to 360)')
+    parser.add_argument('--review-audio', action='store_true',
+                        help='measure preview audio and attenuate loud tracks for review')
     args = parser.parse_args()
     operations = args.render or args.prepare_only or args.calibrate or args.preview
     require(not operations or args.output, 'supply a new --output folder')
     require(not args.profile or (args.render or args.prepare_only or args.preview),
             '--profile requires --prepare-only, --preview or --render')
     require(args.preview or (args.start_frame is None and args.frames is None), 'frame ranges require --preview')
+    require(args.preview or not args.review_audio, '--review-audio requires --preview')
     require(args.calibrate or not (args.motion_source or args.motion_select), 'motion inputs require --calibrate')
     candidates = scan(args.source.expanduser(), args.select)
     if not operations:
@@ -239,7 +249,8 @@ def main():
         if args.preview:
             print(f'Preview source frames [{first}, {stop})', flush=True)
         master_width = 5760 if lens10 else PACKED_DIMENSIONS[0]
-        render(name, lens00, lens10, output, first, stop, 1440 if args.preview else master_width, args.preview)
+        render(name, lens00, lens10, output, first, stop, 1440 if args.preview else master_width, args.preview,
+               args.review_audio)
 
 
 if __name__ == '__main__':

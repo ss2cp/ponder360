@@ -51,6 +51,8 @@ A preview makes a tagged 1440×720 H.264 sphere. It uses the original lens frame
 
 Omit `--profile` for a take that can pass independent calibration. Reframe the tagged preview using the same command as a master. Any camera path for a preview uses seconds relative to the preview's first frame. If the scan reports a missing 5.7K lens companion, use the original matching file from the card or another backup.
 
+Previews and reframes copy AAC from the selected video range. The MP4 can retain AAC decoder preroll and end up to one audio packet past the last video frame. If a reframe input contains a different audio codec, Ponder360 encodes its tracks as AAC at their source levels. Pass `--review-audio` explicitly if you want the earlier review behavior that measures true peak and attenuates loud tracks.
+
 ## Render and reframe
 
 Use a fresh output folder. Omit `--profile` if independent preparation passed on this take. The master is 3840×1920 H.264 for 4K and 5760×2880 HEVC for 5.7K.
@@ -72,6 +74,6 @@ Remove `--dry-run` to render the portrait. Use `--path examples/slow-turn.csv` i
 - Supported inputs use the original ONE X firmware `v1.18.43_build1` at 30000/1001 fps. The 4K mode packs both fisheye views into a 3840×1920 H.264 stream. The 5.7K mode uses two synchronized 2880×2880 H.264 streams. Both need the camera’s original AAC track, type-19 lens metadata and IMU trailer. Compatibility testing covers one camera body. Other firmware, frame rates, Insta360 models, GoPro `.360` files and platforms need separate work.
 - Calibration needs visible overlap and distinct camera rotations. Some clips need a matching local profile. Sustained acceleration, weak texture, close parallax, moving objects across a seam, exposure differences and lens coverage can degrade output even after numeric checks pass. Review both seams, the horizon and audio sync.
 - Horizon leveling uses gyro and accelerometer samples. Absolute heading lock, rolling-shutter correction, FlowState and automatic subject tracking are outside this release.
-- Full 4K renders use software H.264. Full 5.7K renders use the hardware HEVC encoder. Allow roughly 0.75 GB per minute for the 4K master and intermediate combined, or 1.5 GB per minute for 5.7K, plus space for the portrait. The pipeline validates the master tag, frame count, frame rate and the decoded AAC track. Full masters preserve the original AAC, including any peaks present in the source. Preview and portrait outputs re-encode audio, attenuate loud tracks with constant gain and verify that decoded AAC stays at or below −1 dBTP. The portrait is an ordinary, flat video.
+- Full 4K renders use software H.264. Full 5.7K renders use the hardware HEVC encoder. Allow roughly 0.75 GB per minute for the 4K master and intermediate combined, or 1.5 GB per minute for 5.7K, plus space for the portrait. The pipeline validates the master tag, frame count, frame rate and the decoded AAC track. Full masters copy the original AAC. The portrait is an ordinary, flat video.
 
 See [verification](VERIFICATION.md) and [dependency licenses](THIRD_PARTY.md). Source is available under the [MIT License](LICENSE).

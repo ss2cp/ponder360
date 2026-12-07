@@ -18,6 +18,12 @@ def audio_window(start, stop):
     return f'atrim=start={start_seconds}:end={stop_seconds},asetpts=PTS-({start_seconds})/TB'
 
 
+def audio_copy_window(start, stop):
+    # Input seek keeps AAC packets before the cut. The MP4 edit list keeps
+    # that preroll available to the decoder and starts playback at the cut.
+    return ['-ss', f'{float(start):.12f}', '-t', f'{float(stop - start):.12f}']
+
+
 def true_peak(source, track, filters=None):
     measure = 'ebur128=framelog=verbose:peak=true'
     result = subprocess.run([

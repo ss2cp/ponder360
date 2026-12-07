@@ -1,5 +1,11 @@
 # Verification
 
+## Video editing defaults in v0.2.1
+
+The Ponder skill uses the default video workflow for stitching, leveling, previews and reframing. Full masters copy the original AAC. Preview and portrait exports copy AAC from the selected picture range. The earlier loudness checks and attenuation remain available through `--review-audio`.
+
+Local checks used the default workflow to render and decode tagged 1440×720 previews and 1080×1920 portrait reframes from nonzero ranges of a single-file 4K take and a paired 5.7K take. The automated tests compare AAC packet hashes across a stream-copy cut and cover the opt-in review audio workflow.
+
 ## Single-file 4K update
 
 Two original 3840×1920 ONE X recordings from one camera were scanned as single-file 4K footage. A separate 5.7K recording from the same camera supplied motion for the 4K seam profile. Both 4K recordings produced tagged 1440×720 previews and 1080×1920 portrait exports. The preview checks covered the start of one recording and a nonzero frame range in the other. Both preview audio tracks matched their source timing by waveform correlation and passed the decoded true-peak check. The 5.7K path also produced a tagged preview from a nonzero frame range using a preexisting 5.7K profile.
