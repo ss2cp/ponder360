@@ -1,0 +1,15 @@
+#include <cmath>
+#include <vector>
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <fstream>
+#include <dispatch/dispatch.h>
+using namespace std; struct V{double x,y,z;V operator+(V a)const{return{x+a.x,y+a.y,z+a.z};} V operator*(double a)const{return{x*a,y*a,z*a};}};V norm(V a){return a*(1/sqrt(a.x*a.x+a.y*a.y+a.z*a.z));}V cross(V a,V b){return{a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x};}
+const int S=2880; const double pi=M_PI; double cx[2],cy[2],k[2],mult[2]; double m[9]; V partner(V a){return{m[0]*a.x+m[1]*a.y+m[2]*a.z,m[3]*a.x+m[4]*a.y+m[5]*a.z,m[6]*a.x+m[7]*a.y+m[8]*a.z};}
+float tab[20001]; struct P{float u,v;};P uv(V a,int l){float z=std::max(0.,std::min(19999.999,(a.z+1)*10000));int i=z;float f=(tab[i]+(z-i)*(tab[i+1]-tab[i]))*k[l]*mult[l];return{float(cx[l]+a.x*f),float(cy[l]+a.y*f)};} void sample(unsigned char*d,P p,float*w){float u=fmin(S-1.01,fmax(0.,double(p.u))),v=fmin(S-1.01,fmax(0.,double(p.v)));int x=u,y=v;u-=x;v-=y;unsigned char*s=d+3*(S*y+x);for(int j=0;j<3;j++)w[j]=(1-v)*(s[j]*(1-u)+s[j+3]*u)+v*(s[3*S+j]*(1-u)+s[3*S+3+j]*u);}
+string quote(const string& a){string s="'";for(char c:a){if(c=='\'')s+="'\\''";else s+=c;}return s+"'";}
+int main(int argc,char**argv){if(argc!=9)return 2;int W=atoi(argv[1]),H=atoi(argv[2]),start=0,end=atoi(argv[3]); ifstream lm(argv[8]);for(int i=0;i<2;i++){lm>>cx[i]>>cy[i]>>k[i]>>mult[i];if(!lm||k[i]<=0||mult[i]<=0)return 8;} FILE*f[2];for(int i=0;i<2;i++){string c="ffmpeg -nostdin -v error -threads 3 -i "+quote(argv[4+i])+" -frames:v "+to_string(end)+" -an -pix_fmt rgb24 -f rawvideo -";f[i]=popen(c.c_str(),"r");if(!f[i])return 5;}
+for(int i=0;i<=20000;i++){double z=min(.99999999,max(-.99999999,i/10000.-1));auto poly=[](double t){return t*(.024134+t*(-7.4557e-5+t*(2.0846e-6-1.4576e-8*t)));};tab[i]=poly(acos(z)*180/pi)/poly(100)/sqrt(1-z*z);}
+ vector<unsigned char>a(S*S*3),b(a.size()),o(W*H*3);ifstream mat(argv[6]);for(double &v:m)mat>>v; if(!mat)return 8; ifstream cam(argv[7]);vector<array<double,3>> path;array<double,3> v;while(cam>>v[0]>>v[1]>>v[2])path.push_back(v);if(path.size()!=end)return 9;for(int n=start;n<end;n++){if(fread(a.data(),1,a.size(),f[0])!=a.size()||fread(b.data(),1,b.size(),f[1])!=b.size())return 3;auto c=path[n];V dn=norm({c[0],c[1],c[2]}),aim={0,0,-1};if(fabs(dn.z)>.9999)aim={0,-1,0};V rt=norm(cross(dn,aim)),fw=norm(cross(rt,dn));vector<double> sn(W),cs(W);for(int x=0;x<W;x++){double lon=((x+.5)/W-.5)*2*pi;sn[x]=sin(lon);cs[x]=cos(lon);} double *ss=sn.data(),*cc=cs.data(); auto*aa=a.data(),*bb=b.data(),*out=o.data();dispatch_apply(H,dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^(size_t row){double lat=((row+.5)/H-.5)*pi,cl=cos(lat);V v0=dn*sin(lat),v1=rt*cl,v2=fw*cl;for(int x=0;x<W;x++){V d=v0+v1*ss[x]+v2*cc[x];float blend=fmax(0,fmin(1,(d.z-partner(d).z)/.126+.5));float A[3]={},B[3]={};if(blend>0)sample(aa,uv(d,0),A);if(blend<1)sample(bb,uv(partner(d),1),B);for(int j=0;j<3;j++)out[3*(row*W+x)+j]=A[j]*blend+B[j]*(1-blend)+.5;}});if(n%50==0)fprintf(stderr,"frame %d\n",n); if(fwrite(o.data(),1,o.size(),stdout)!=o.size())return 4;}int x=pclose(f[0]),y=pclose(f[1]);return x||y?6:0;}
