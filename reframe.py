@@ -12,6 +12,9 @@ import tempfile
 from dataclasses import dataclass
 from fractions import Fraction
 
+from audio import mux_review_audio, review_audio, verify_review_audio
+from prepare import tool
+
 import numpy as np
 from scipy.interpolate import PchipInterpolator
 
@@ -162,17 +165,12 @@ class Projector:
         return self.shifted, self.my
 
 
-def decimal(t):
-    return f'{float(t):.12f}'
-
-
 def render(source, output, master, first, stop, angles):
     import cv2 as cv
 
     count = stop - first
     fps = str(master.fps)
-    seek_start, seek_end = decimal(first / master.fps), decimal(stop / master.fps)
-    ffmpeg = ['ffmpeg', '-nostdin', '-hide_banner', '-v', 'error']
+    ffmpeg = [tool('ffmpeg'), '-nostdin', '-hide_banner', '-v', 'error']
     # Trim by source frame ordinal to avoid a rounding error on an NTSC seek boundary.
     decode = ffmpeg + ['-noautorotate', '-i', str(source), '-map', '0:V:0', '-an', '-sn', '-dn',
                        '-vf', f'trim=start_frame={first}:end_frame={stop}', '-frames:v', str(count),
@@ -184,10 +182,11 @@ def render(source, output, master, first, stop, angles):
         # source boundary, not STARTPTS, which would erase intentional audio delay.
         encode += ['-i', str(source)]
     encode += ['-map', '0:v:0']
-    if master.audio:
-        for i in range(master.audio):
-            encode += ['-map', f'1:a:{i}', f'-filter:a:{i}',
-                       f'atrim=start={seek_start}:end={seek_end},asetpts=PTS-({seek_start})/TB']
+    audio_filters = [review_audio(source, track, first / master.fps, stop / master.fps)
+                     for track in range(master.audio)]
+    if audio_filters:
+        for track, chain in enumerate(audio_filters):
+            encode += ['-map', f'1:a:{track}', f'-filter:a:{track}', chain]
         encode += ['-c:a', 'aac', '-b:a', '192k']
     encode += ['-c:v', 'libx264', '-preset', 'fast', '-crf', '17', '-pix_fmt', 'yuv420p',
                '-map_metadata', '-1', '-map_chapters', '-1', '-movflags', '+faststart']
@@ -220,11 +219,15 @@ def render(source, output, master, first, stop, angles):
                     child.kill()
                 child.wait()
         streams = probe(staged)['streams']
+        audio_count = sum(s['codec_type'] == 'audio' for s in streams)
+        if audio_count == len(audio_filters):
+            mux_review_audio(staged, source, audio_filters, faststart=True)
         video = [s for s in streams if s['codec_type'] == 'video']
         if len(video) != 1 or (video[0]['width'], video[0]['height']) != (W, H) or spherical(video[0]):
             raise RuntimeError('Output verification failed: wrong geometry or unexpected spherical tag')
         if Fraction(video[0]['avg_frame_rate']) != master.fps or int(video[0]['nb_frames']) != count:
             raise RuntimeError('Output verification failed: wrong frame rate or frame count')
+        verify_review_audio(staged, audio_count)
         os.link(staged, output)
 
 

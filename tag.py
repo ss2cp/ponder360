@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tag the workflow's HEVC MP4 with an equirectangular projection."""
+"""Tag a workflow MP4 with an equirectangular projection."""
 import argparse
 import os
 from pathlib import Path
@@ -41,9 +41,9 @@ def rewrite(data):
             entries, count = rewrite(body[8:])
             body = body[:8] + entries
             tagged += count
-        elif kind == b'hvc1':
+        elif kind in (b'avc1', b'hvc1'):
             if b'sv3d' in body:
-                raise ValueError('HEVC sample entry already contains a spherical tag')
+                raise ValueError('video sample entry already contains a spherical tag')
             body += SPHERICAL
             tagged += 1
         parts.append(box(kind, body))
@@ -78,7 +78,7 @@ def tag(source, output):
                         raise ValueError('expected a standard trailing moov from the workflow encoder')
                     rewritten, count = rewrite(header + src.read(remaining))
                     if count != 1:
-                        raise ValueError('expected one hvc1 sample entry')
+                        raise ValueError('expected one avc1 or hvc1 sample entry')
                     dst.write(rewritten)
                     break
                 dst.write(header)

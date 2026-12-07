@@ -6,11 +6,13 @@ from collections import defaultdict
 from fractions import Fraction
 import json
 import math
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 
+from audio import mux_review_audio, review_audio, verify_review_audio
 from prepare import FPS, require, tool
 
 ROOT = Path(__file__).resolve().parent
@@ -62,7 +64,9 @@ def scan(source, selection):
         if selection and name != selection.upper():
             continue
         if any(len(pair[lens]) != 1 for lens in ('00', '10')):
-            print('Unpaired or ambiguous:', folder, name, file=sys.stderr)
+            problems = [f'missing _{lens}' if not pair[lens] else f'ambiguous _{lens}'
+                        for lens in ('00', '10') if len(pair[lens]) != 1]
+            print(f'{name}: {", ".join(problems)} in {folder}', file=sys.stderr)
             continue
         lenses = pair['00'][0], pair['10'][0]
         try:
@@ -81,22 +85,30 @@ def single(pairs):
     return pairs[0]
 
 
-def gravity_csv(source, output, count):
+def gravity_csv(source, output, count, first=0, stop=None):
     with source.open() as file:
         rows = list(csv.reader(file))[1:]
     require(len(rows) == count, 'gravity/frame count mismatch')
     values = [[float(value) for value in row] for row in rows]
     require(all(len(row) == 3 and math.isclose(sum(value * value for value in row), 1, abs_tol=.01)
                 for row in values), 'invalid gravity vectors')
-    output.write_text(''.join(' '.join(map(str, row)) + '\n' for row in values))
+    output.write_text(''.join(' '.join(map(str, row)) + '\n' for row in values[first:stop]))
 
 
-def verify(output, source, count):
-    video = next(track for track in streams(output) if track['codec_type'] == 'video')
+def verify(output, source, count, width, preview):
+    tracks = streams(output)
+    video = next(track for track in tracks if track['codec_type'] == 'video')
     require((video['width'], video['height'], int(video['nb_frames']), Fraction(video['r_frame_rate']))
-            == (5760, 2880, count, FPS), 'unexpected master geometry or frame timing')
+            == (width, width // 2, count, FPS), 'unexpected master geometry or frame timing')
     require(any(side.get('projection') == 'equirectangular' for side in video.get('side_data_list', [])),
             'equirectangular tag missing')
+
+    if preview:
+        audio = [track for track in tracks if track['codec_type'] == 'audio']
+        require(len(audio) == 1 and audio[0]['codec_name'] == 'aac', 'preview AAC track missing')
+        verify_review_audio(output, 1)
+        print('Verified preview projection, frame count, frame rate and audio headroom', flush=True)
+        return
 
     def audio_hash(path):
         return subprocess.check_output([
@@ -108,30 +120,60 @@ def verify(output, source, count):
     print('Verified projection, frame count, frame rate, and source audio', flush=True)
 
 
-def render(name, lens00, lens10, count, output):
+def render(name, lens00, lens10, output, first, stop, width, preview):
     ffmpeg = tool('ffmpeg')
     binary = ROOT / 'bin/stitch'
-    if not binary.is_file():
+    if not binary.is_file() or binary.stat().st_mtime < (ROOT / 'stitch.cpp').stat().st_mtime:
         subprocess.run(['bash', str(ROOT / 'build.sh')], check=True)
+    count = stop - first
+    height = width // 2
+    # Seek between native frames. The accurate seek discards the preceding
+    # frame and starts at `first`, even with NTSC timestamp rounding.
+    seek = max(0, (Fraction(first) - Fraction(1, 2)) / FPS)
+    stitch = [str(binary), str(width), str(height), str(count), str(lens10), str(lens00),
+              str(output / 'partner.txt'), str(output / 'gravity.txt'), str(output / 'lens.txt'),
+              f'{float(seek):.12f}', ffmpeg]
+    audio = ['-c:a', 'copy']
+    if preview:
+        filters = review_audio(lens00, 0, first / FPS, stop / FPS)
+        audio = ['-af', filters, '-c:a', 'aac', '-b:a', '192k']
+    video = ['-c:v', 'hevc_videotoolbox', '-b:v', '95M', '-tag:v', 'hvc1']
+    if preview:
+        video = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-threads:v', '3', '-tag:v', 'avc1']
     encoded = output / 'encoded.mp4'
-    stitch = [str(binary), '5760', '2880', str(count), str(lens10), str(lens00),
-              str(output / 'partner.txt'), str(output / 'gravity.txt'), str(output / 'lens.txt')]
     encode = [ffmpeg, '-nostdin', '-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'rgb24',
-              '-s', '5760x2880', '-r', str(FPS), '-i', '-', '-i', str(lens00),
+              '-s', f'{width}x{height}', '-r', str(FPS), '-i', '-', '-i', str(lens00),
               '-map', '0:v:0', '-map', '1:a:0', '-map_metadata', '-1', '-map_chapters', '-1',
-              '-c:a', 'copy', '-vf', 'scale=out_color_matrix=bt709:out_range=limited,format=yuv420p',
+              *audio, '-vf', 'scale=out_color_matrix=bt709:out_range=limited,format=yuv420p',
               '-color_primaries', 'bt709', '-colorspace', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv',
-              '-c:v', 'hevc_videotoolbox', '-b:v', '95M', '-tag:v', 'hvc1', '-n', str(encoded)]
+              *video, '-n', str(encoded)]
     with subprocess.Popen(stitch, stdout=subprocess.PIPE) as process:
         try:
             subprocess.run(encode, stdin=process.stdout, check=True)
         finally:
             process.stdout.close()
         require(process.wait() == 0, 'stitcher did not finish')
-    master = output / f'{name} - 5.7K full 360.mp4'
-    subprocess.run([sys.executable, str(ROOT / 'tag.py'), str(encoded), str(master)], check=True)
-    verify(master, lens00, count)
-    print('Master:', master)
+    if preview:
+        mux_review_audio(encoded, lens00, [filters])
+    label = f'preview {first}-{stop-1}' if preview else '5.7K full 360'
+    master = output / f'{name} - {label}.mp4'
+    # Hold the finished name back until tag, frame and audio checks pass.
+    tagged = output / '.tagged.mp4'
+    try:
+        subprocess.run([sys.executable, str(ROOT / 'tag.py'), str(encoded), str(tagged)], check=True)
+        verify(tagged, lens00, count, width, preview)
+        os.link(tagged, master)
+    finally:
+        tagged.unlink(missing_ok=True)
+    print('Preview:' if preview else 'Master:', master)
+
+
+def preview_range(total, first, length):
+    first = 0 if first is None else first
+    require(0 <= first < total, 'preview start frame must be inside the recording')
+    length = min(360, total - first) if length is None else length
+    require(1 <= length <= total - first, 'preview frame count exceeds the available range')
+    return first, first + length
 
 
 def main():
@@ -146,15 +188,21 @@ def main():
     mode.add_argument('--prepare-only', action='store_true', help='write numeric calibration outputs')
     mode.add_argument('--calibrate', action='store_true', help='create a reusable local camera profile')
     mode.add_argument('--render', action='store_true', help='write a stitched 5.7K master')
+    mode.add_argument('--preview', action='store_true', help='render a tagged 1440×720 excerpt')
+    parser.add_argument('--start-frame', type=int, help='zero-based first preview frame (default: 0)')
+    parser.add_argument('--frames', type=int, help='preview frame count (default: up to 360)')
     args = parser.parse_args()
-    operations = args.render or args.prepare_only or args.calibrate
+    operations = args.render or args.prepare_only or args.calibrate or args.preview
     require(not operations or args.output, 'supply a new --output folder')
-    require(not args.profile or (args.render or args.prepare_only), '--profile requires --prepare-only or --render')
+    require(not args.profile or (args.render or args.prepare_only or args.preview),
+            '--profile requires --prepare-only, --preview or --render')
+    require(args.preview or (args.start_frame is None and args.frames is None), 'frame ranges require --preview')
     require(args.calibrate or not (args.motion_source or args.motion_select), 'motion inputs require --calibrate')
     candidates = scan(args.source.expanduser(), args.select)
     if not operations:
         return
     name, lens00, lens10, count = single(candidates)
+    first, stop = preview_range(count, args.start_frame, args.frames) if args.preview else (0, count)
     output = args.output.expanduser().absolute()
     require(not output.exists() and not output.is_symlink(), 'output folder already exists')
     cmd = [sys.executable, str(ROOT / 'prepare.py'), '--lens00', str(lens00), '--lens10', str(lens10),
@@ -170,9 +218,11 @@ def main():
         cmd += ['--profile', str(args.profile.expanduser())]
     output.mkdir(parents=True, exist_ok=False)
     subprocess.run(cmd, check=True)
-    gravity_csv(output / 'down.csv', output / 'gravity.txt', count)
-    if args.render:
-        render(name, lens00, lens10, count, output)
+    gravity_csv(output / 'down.csv', output / 'gravity.txt', count, first, stop)
+    if args.preview or args.render:
+        if args.preview:
+            print(f'Preview source frames [{first}, {stop})', flush=True)
+        render(name, lens00, lens10, output, first, stop, 1440 if args.preview else 5760, args.preview)
 
 
 if __name__ == '__main__':

@@ -1,4 +1,14 @@
-# Verification for v0.1.0
+# Verification
+
+## Preview and audio update
+
+The frame-range tests cover the default preview, bounds checking, matching gravity rows, and frame-by-frame agreement between a seeked stitch and the same frames from a complete synthetic stitch. The audio test renders deliberately over-range AAC, checks decoded true peak after the repair, and verifies that only audio is re-encoded on retry.
+
+Local checks include four 360-frame previews and portrait exports at 30000/1001 fps, plus a 1,098-frame 5760×2880 HEVC master with source-matching decoded audio. The final preview path uses software H.264 and was tested with a tagged preview while the hardware encoder was busy. The four 1080×1920 portraits decoded with true peaks between −3.5 and −3.0 dBTP.
+
+Local ONE X checks used the matching camera profile and motion data from each recording. A 19-minute recording passed full-input preparation, including checks on both lenses' frame timestamps. Previews from the beginning, middle and near the end decoded at 1440×720 and 30000/1001 fps, with no offset detectable by waveform correlation against the input audio. This comparison uses the recording's audio clock. Continuous full-length stitching, visual continuity and independent audiovisual sync across that recording still need verification.
+
+## v0.1.0
 
 The release was tested on an Apple silicon Mac running macOS 27.0.1, with Python 3.13.5, Apple Clang 21 and Homebrew FFmpeg 8.1.1. A fresh Python environment installed the pinned packages and compiled the C++ stitcher.
 
@@ -6,7 +16,7 @@ Two original legacy ONE X recordings from one camera body were used locally. Com
 
 The first test take rendered a tagged 5760×2880 HEVC master with 1,098 frames at 30000/1001 fps. The master’s decoded audio matched the primary INSV. A keyframed eight-second portrait render from that master decoded successfully at 1080×1920 and the original frame rate. These checks cover the local pipeline. Follow the [Ponder setup instructions](PONDER.md) to try it in a new project.
 
-Run the MP4 tagging regression tests from the repo root.
+Run the regression tests from the repo root after `setup.sh`.
 
 ```sh
 .venv/bin/python -m unittest discover -s tests -v

@@ -6,7 +6,7 @@ The workflow was developed with Ponder’s agent. Ponder360 is an independent pr
 
 ## Install on an Apple silicon Mac
 
-Use macOS 15 or later for the pinned Python wheels, Python 3.13, Apple Command Line Tools (`xcode-select --install` if needed), and `ffmpeg` and `ffprobe` on your `PATH`. FFmpeg needs H.264 decoding, HEVC VideoToolbox encoding for the master, and `libx264` and AAC encoding for the portrait. The command-line tools use a local environment and don’t require a Ponder account. For Ponder setup see [Install the Ponder skill](PONDER.md).
+Use macOS 15 or later for the pinned Python wheels, Python 3.13, Apple Command Line Tools (`xcode-select --install` if needed), and `ffmpeg` and `ffprobe` on your `PATH`. FFmpeg needs H.264 decoding, HEVC VideoToolbox encoding, `libx264`, AAC encoding and the `ebur128` audio filter. The command-line tools use a local environment and don’t require a Ponder account. For Ponder setup see [Install the Ponder skill](PONDER.md).
 
 Download and extract the release source or clone the repository. Run these commands from the extracted directory.
 
@@ -35,7 +35,19 @@ Preparation validates the camera metadata and estimates the seam and gyro alignm
   --output '/path/to/new-calibration-folder'
 ```
 
-Omit `--motion-source` to calibrate both from the same take. Use `--select` or `--motion-select` if either folder has multiple takes. Pass the resulting `profile.json` to `--prepare-only` or `--render` with `--profile`. The profile is tied to the camera's serial and embedded optics. Each take still supplies its own motion samples for leveling. Keep profiles and preparation outputs local.
+Omit `--motion-source` to calibrate both from the same take. Use `--select` or `--motion-select` if either folder has multiple takes. Pass the resulting `profile.json` to `--prepare-only`, `--preview` or `--render` with `--profile`. The profile is tied to the camera's serial and embedded optics. Each take still supplies its own motion samples for leveling. Keep profiles and preparation outputs local.
+
+## Preview a source range
+
+A preview makes a tagged 1440×720 H.264 sphere. It uses the original lens frames and the matching gravity rows automatically. Software encoding lets previews run while the Mac's hardware encoder is busy. `--start-frame` is zero-based and `--frames` counts frames from that position. The default takes up to 360 frames from the start, about 12 seconds at the supported frame rate.
+
+```sh
+.venv/bin/python workflow.py '/path/to/insv-folder' \
+  --profile '/path/to/calibration-folder/profile.json' \
+  --preview --start-frame 300 --frames 360 --output '/path/to/new-preview-folder'
+```
+
+Omit `--profile` for a take that can pass independent calibration. Reframe the tagged preview using the same command as a master. Any camera path for a preview uses seconds relative to the preview's first frame. If a lens companion is missing, use the original matching file from the card or another backup. The scan reports the missing lens and skips that take.
 
 ## Render and reframe
 
@@ -58,6 +70,6 @@ Remove `--dry-run` to render the portrait. Use `--path examples/slow-turn.csv` i
 - The input check accepts the original ONE X in the legacy dual-file mode only. It expects firmware `v1.18.43_build1`, two synchronized 2880×2880 H.264 streams at 30000/1001 fps, a primary AAC track, legacy type-19 lens metadata and the original IMU trailer. Compatibility testing covers one camera body. Other firmware, recording modes, Insta360 models, GoPro `.360` files and platforms need separate work.
 - Calibration needs visible overlap and distinct camera rotations. Some clips need a matching local profile. Sustained acceleration, weak texture, close parallax, moving objects across a seam, exposure differences and lens coverage can degrade output even after numeric checks pass. Review both seams, the horizon and audio sync.
 - Horizon leveling uses gyro and accelerometer samples. Absolute heading lock, rolling-shutter correction, FlowState and automatic subject tracking are outside this release.
-- Allow roughly 1.5 GB per minute for the master and intermediate combined, plus space for the portrait. The pipeline validates the master tag, frame count, frame rate and the decoded AAC track. The portrait is an ordinary, flat video.
+- Full 5.7K renders require an available HEVC VideoToolbox encoder. Allow roughly 1.5 GB per minute for the master and intermediate combined, plus space for the portrait. The pipeline validates the master tag, frame count, frame rate and the decoded AAC track. Full masters preserve the original AAC, including any peaks present in the source. Preview and portrait outputs re-encode audio, attenuate loud tracks with constant gain and verify that decoded AAC stays at or below −1 dBTP. The portrait is an ordinary, flat video.
 
 See [verification](VERIFICATION.md) and [dependency licenses](THIRD_PARTY.md). Source is available under the [MIT License](LICENSE).

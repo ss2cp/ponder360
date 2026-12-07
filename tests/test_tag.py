@@ -6,8 +6,8 @@ import unittest
 from tag import box, tag
 
 
-def movie_metadata():
-    sample = box(b'stsd', b'\0\0\0\0\0\0\0\1' + box(b'hvc1', b''))
+def movie_metadata(codec=b'hvc1'):
+    sample = box(b'stsd', b'\0\0\0\0\0\0\0\1' + box(codec, b''))
     for kind in (b'stbl', b'minf', b'mdia', b'trak', b'moov'):
         sample = box(kind, sample)
     return sample
@@ -33,6 +33,12 @@ class TagTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'trailing moov'):
             tag(self.source, self.output)
         self.assertFalse(self.output.exists())
+
+    def test_tags_avc1_preview(self):
+        self.source.write_bytes(box(b'mdat', b'data') + movie_metadata(b'avc1'))
+        tag(self.source, self.output)
+        self.assertIn(b'avc1', self.output.read_bytes())
+        self.assertIn(b'equi', self.output.read_bytes())
 
     def test_rejects_truncated_media_box(self):
         self.source.write_bytes(box(b'mdat', b'data')[:-1])

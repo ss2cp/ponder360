@@ -51,3 +51,9 @@ time,yaw,pitch,roll,hfov
 Do not combine `--path` and static angle flags. The path holds the endpoint poses outside its keyed interval and uses shape-preserving cubic interpolation between knots; one row is a constant pose. Yaw and roll interpolate the numbers as written, without choosing the shortest route. Write `350 → 370` for a 20° right turn across the 0° heading, and `170 → 185` for a 15° right turn across the ±180° seam. Write `0 → 360` for one full turn, `0 → 720` for two, or use decreasing angles to turn left. Angles wrap for projection only. Space the keys for the motion you want. Check the dry-run peak speed and endpoints before rendering; large peaks usually mean a move is too short or a key is going the wrong way.
 
 Remove `--dry-run` to write the MP4. It defaults to `MASTER_STEM - Portrait.mp4` beside the master. Supply `-o` / `--output` with a fresh `.mp4` path in an existing folder to choose a different name. Existing files are not overwritten. After a real render, review the first and last frames, seam crossings, subject framing, and picture/sound sync before import.
+
+## Adjust residual roll in a shot
+
+Use a fixed `--roll` value or add roll values to the camera path for the affected section. Check a straight reference near the middle of the shot. With nonzero pitch, vertical lines away from the middle can converge because of perspective. Keep the adjustment local to the shot and review it through the transition.
+
+Portrait audio is re-encoded. The renderer checks decoded true peak and applies constant gain when a track needs headroom.
