@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read two original ONE X INSVs and prepare numeric stitcher inputs only."""
+"""Read original ONE X INSV footage and prepare numeric stitcher inputs only."""
 import argparse
 from fractions import Fraction
 import hashlib
@@ -18,6 +18,10 @@ from types import SimpleNamespace
 MAGIC = b'8db42d694ccc418790edff439fe026bf'
 SUPPORTED_FW = b'v1.18.43_build1'
 FPS = Fraction(30000, 1001)
+DUAL_LENS_SIZE = 2880
+PACKED_LENS_SIZE = 1920
+DUAL_DIMENSIONS = (DUAL_LENS_SIZE, DUAL_LENS_SIZE)
+PACKED_DIMENSIONS = (2 * PACKED_LENS_SIZE, PACKED_LENS_SIZE)
 OUT = ('down.csv', 'partner.txt', 'lens.txt', 'prepare.json')
 
 
@@ -32,7 +36,7 @@ def tool(name):
     return path
 
 
-def trailer(path):
+def trailer(path, *, with_start=False):
     """Read just footer + required records, not arbitrary thumbnail payloads."""
     with path.open('rb') as f:
         length = os.fstat(f.fileno()).st_size
@@ -40,7 +44,7 @@ def trailer(path):
         f.seek(-72, 2)
         footer = f.read(72)
         if footer[-32:] != MAGIC:
-            return {}
+            return ({}, length) if with_start else {}
         size, version = struct.unpack_from('<II', footer, 32)
         require(version == 3 and 72 <= size <= length, f'{path.name}: unsupported or invalid INSV trailer')
         end, start = length - 72, length - size
@@ -58,7 +62,7 @@ def trailer(path):
                 f.seek(end)
                 records[tag] = f.read(n)
                 require(len(records[tag]) == n, 'incomplete trailer record')
-        return records
+        return (records, start) if with_start else records
 
 
 def proto(blob):
@@ -101,7 +105,7 @@ def one(fields, tag, default=None):
     return values[0]
 
 
-def probe(path, fps, frames):
+def probe(path, fps, frames, dimensions=DUAL_DIMENSIONS):
     r = subprocess.run([tool('ffprobe'), '-v', 'error', '-select_streams', 'v',
                         '-show_streams', '-show_packets', '-show_entries',
                         'packet=pts:stream=start_pts,time_base,width,height,codec_name,nb_frames,avg_frame_rate,r_frame_rate:stream_tags=rotate:stream_side_data=rotation',
@@ -110,8 +114,8 @@ def probe(path, fps, frames):
     streams = j.get('streams', [])
     require(len(streams) == 1, f'{path.name}: need exactly one video stream per lens')
     s = streams[0]
-    require((s.get('width'), s.get('height'), s.get('codec_name')) == (2880, 2880, 'h264'),
-            f'{path.name}: expected original 2880×2880 H.264')
+    require((s.get('width'), s.get('height'), s.get('codec_name')) == (*dimensions, 'h264'),
+            f'{path.name}: expected original {dimensions[0]}×{dimensions[1]} H.264')
     require(not any(d.get('rotation') for d in s.get('side_data_list', []))
             and int(s.get('tags', {}).get('rotate', 0)) == 0, f'{path.name}: unsupported picture rotation metadata')
     require(Fraction(s['avg_frame_rate']) == Fraction(s['r_frame_rate']) == fps and int(s['nb_frames']) == frames
@@ -123,22 +127,31 @@ def probe(path, fps, frames):
 
 
 def inspect_pair(lens00, lens10, fps, frames):
-    a = SimpleNamespace(lens00=lens00.expanduser().resolve(), lens10=lens10.expanduser().resolve(),
-                        fps=fps, frames=frames)
-    require(a.fps == FPS and 2 <= a.frames <= 100_000, 'v1 expects the full 30000/1001 source pair (2–100000 frames)')
+    a = SimpleNamespace(lens00=lens00.expanduser().resolve(),
+                        lens10=lens10.expanduser().resolve() if lens10 else None,
+                        packed=lens10 is None, fps=fps, frames=frames)
+    require(a.fps == FPS and 2 <= a.frames <= 100_000, 'expected full 30000/1001 source footage (2–100000 frames)')
     n0 = re.fullmatch(r'(VID_\d{8}_\d{6})_00_(\d+)\.insv', a.lens00.name, re.I)
-    n1 = re.fullmatch(r'(VID_\d{8}_\d{6})_10_(\d+)\.insv', a.lens10.name, re.I)
-    require(n0 and n1 and n0.groups() == n1.groups() and not a.lens00.samefile(a.lens10),
-            'unmatched lens names; use original distinct VID-date/time _00/_10 INSV companions')
-    r0, r1 = trailer(a.lens00), trailer(a.lens10)
-    require(1 in r0 and 3 in r0 and not r1, 'expected _00 to hold the shared legacy metadata/IMU trailer and _10 to have none')
+    require(n0, 'expected the original VID-date/time _00 INSV filename')
+    if not a.packed:
+        n1 = re.fullmatch(r'(VID_\d{8}_\d{6})_10_(\d+)\.insv', a.lens10.name, re.I)
+        require(n1 and n0.groups() == n1.groups() and not a.lens00.samefile(a.lens10),
+                'unmatched lens names; use original distinct VID-date/time _00/_10 INSV companions')
+        require(not trailer(a.lens10), 'expected _10 to have no independent legacy trailer')
+    r0, trailer_start = trailer(a.lens00, with_start=True)
+    require(1 in r0 and 3 in r0, 'expected _00 to hold the original legacy metadata and IMU trailer')
     m = proto(r0[1]); get = lambda k, default=None: one(m, k, default)
     require(get(2) == b'Insta360 One2', 'unsupported camera; expected legacy Insta360 ONE X (internal model Insta360 One2)')
     require(get(3) == SUPPORTED_FW, 'unverified ONE X firmware; v1 supports v1.18.43_build1 only')
-    require(get(9) == a.lens10.stat().st_size, 'shared metadata companion byte count does not match _10')
     dims, crop = proto(get(19)), proto(get(27))
-    require([one(dims, i) for i in (1, 2)] == [2880, 2880] and
-            [one(crop, i, 0) for i in range(1, 7)] in ([3040,3040,2880,2880,0,0], [3040,3040,2880,2880,80,80]),
+    dimensions = PACKED_DIMENSIONS if a.packed else DUAL_DIMENSIONS
+    require(tuple(one(dims, i) for i in (1, 2)) == dimensions,
+            'expected embedded single-file 3840×1920 geometry or matched 2880×2880 lens files')
+    if a.packed:
+        require(get(9) == trailer_start, 'embedded 4K media boundary does not match the trailer')
+    else:
+        require(get(9) == a.lens10.stat().st_size, 'shared metadata companion byte count does not match _10')
+    require([one(crop, i, 0) for i in range(1, 7)] in ([3040,3040,2880,2880,0,0], [3040,3040,2880,2880,80,80]),
             'unsupported embedded crop/window')
     require(all(not get(k, 0) for k in (21, 53, 54, 55, 56, 62, 103, 111, 112, 187, 197)),
             'unsupported translation, newer calibration, or packed/raw IMU')
@@ -151,13 +164,16 @@ def inspect_pair(lens00, lens10, fps, frames):
     require(isinstance(calib, bytes) and len(calib) == 56, 'missing recognized legacy IMU calibration record')
     ac_bias = struct.unpack_from('<3d', calib)
     require(all(math.isfinite(x) and abs(x)<=2 for x in ac_bias), 'invalid accelerometer factory correction')
-    for path in (a.lens00, a.lens10):
-        probe(path, a.fps, a.frames)
+    probe(a.lens00, a.fps, a.frames, dimensions)
+    if not a.packed:
+        probe(a.lens10, a.fps, a.frames)
     report = dict(model='Insta360 ONE X (Insta360 One2)', frames=a.frames, fps=str(a.fps),
                   first_frame_timestamp_ms=get(24), gyro_timestamp_offset_ms=shift,
-                  sensor_window=[3040, 3040], sensor_crop_origin=[80, 80],
                   gyro_samples=len(r0[3])//56, accelerometer_correction_g=ac_bias,
-                  lens00=a.lens00.name, lens10=a.lens10.name)
+                  lens00=a.lens00.name, lens10=a.lens10.name if a.lens10 else None,
+                  input_layout='4K side-by-side' if a.packed else '5.7K dual-file')
+    if not a.packed:
+        report.update(sensor_window=[3040, 3040], sensor_crop_origin=[80, 80])
     serial, offset = get(1), get(5)
     require(isinstance(offset, bytes), 'missing legacy V1 lens offset')
     a.rig = hashlib.sha256(serial + b'\x00' + offset).hexdigest() if isinstance(serial, bytes) and serial else None
@@ -185,14 +201,15 @@ def prepare_pair(a, work, profile_path):
             'work already contains preparation outputs; use a fresh work directory')
     profile = json.loads(profile_path.read_text(encoding='utf-8')) if profile_path else None
     if profile_path:
-        require(isinstance(profile, dict) and profile.get('version') == 1 and a.rig and profile.get('rig') == a.rig,
+        require(isinstance(profile, dict) and profile.get('version') in (1, 2)
+                and a.rig and profile.get('rig') == a.rig,
                 'profile belongs to a different camera or optical configuration, or has an unsupported version')
     work.mkdir(parents=True, exist_ok=True)
     report = a.report
     with tempfile.TemporaryDirectory(prefix='.prepare-', dir=work) as tmp:
         dest = Path(tmp)
         make(a, dest, profile)
-        validate(dest, a.frames)
+        validate(dest, a.frames, a.packed)
         (dest / 'prepare.json').write_text(json.dumps(report, indent=2, allow_nan=False) + '\n', encoding='utf-8')
         published = []
         try:
@@ -210,7 +227,7 @@ def prepare_pair(a, work, profile_path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--lens00', type=Path, required=True)
-    parser.add_argument('--lens10', type=Path, required=True)
+    parser.add_argument('--lens10', type=Path, help='the _10 companion for a 5.7K recording')
     parser.add_argument('--work', type=Path, required=True)
     parser.add_argument('--fps', type=Fraction, required=True)
     parser.add_argument('--frames', type=int, required=True)
@@ -226,8 +243,8 @@ def main():
         require(args.profile is None, 'choose either calibration or profile reuse')
         motion = reference
         if any(x is not None for x in (args.motion_lens00, args.motion_lens10, args.motion_frames)):
-            require(all(x is not None for x in (args.motion_lens00, args.motion_lens10, args.motion_frames)),
-                    'supply both motion lenses and the motion frame count')
+            require(args.motion_lens00 is not None and args.motion_frames is not None,
+                    'supply the motion _00 file and frame count, plus _10 for a 5.7K pair')
             motion = inspect_pair(args.motion_lens00, args.motion_lens10, args.fps, args.motion_frames)
         save_profile(reference, motion, work)
     else:

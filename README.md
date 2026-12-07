@@ -1,12 +1,12 @@
 # Ponder360
 
-Ponder360 is an experimental community skill and macOS command-line pipeline for original Insta360 ONE X footage. It stitches paired `.insv` lens feeds into a tagged 5760×2880 equirectangular HEVC video with gyro and accelerometer horizon leveling. A separate tool projects that master into a 1080×1920 portrait clip with a fixed view or keyframed yaw, pitch, roll and horizontal field of view. The pipeline runs locally and does not require Insta360 Studio.
+Ponder360 is an experimental community skill and macOS command-line pipeline for original Insta360 ONE X footage. It stitches single-file 4K or paired-file 5.7K INSV footage into a tagged equirectangular MP4 with gyro and accelerometer horizon leveling. A separate tool projects that master into a 1080×1920 portrait clip with a fixed view or keyframed yaw, pitch, roll and horizontal field of view. The pipeline runs locally and does not require Insta360 Studio.
 
 The workflow was developed with Ponder’s agent. Ponder360 is an independent project and is unaffiliated with Ponder or Insta360.
 
 ## Install on an Apple silicon Mac
 
-Use macOS 15 or later for the pinned Python wheels, Python 3.13, Apple Command Line Tools (`xcode-select --install` if needed), and `ffmpeg` and `ffprobe` on your `PATH`. FFmpeg needs H.264 decoding, HEVC VideoToolbox encoding, `libx264`, AAC encoding and the `ebur128` audio filter. The command-line tools use a local environment and don’t require a Ponder account. For Ponder setup see [Install the Ponder skill](PONDER.md).
+Use macOS 15 or later for the pinned Python wheels, Python 3.13, Apple Command Line Tools (`xcode-select --install` if needed), and `ffmpeg` and `ffprobe` on your `PATH`. FFmpeg needs H.264 decoding, `libx264`, AAC encoding and the `ebur128` audio filter. Full 5.7K renders also need HEVC VideoToolbox encoding. The command-line tools use a local environment and don’t require a Ponder account. For Ponder setup see [Install the Ponder skill](PONDER.md).
 
 Download and extract the release source or clone the repository. Run these commands from the extracted directory.
 
@@ -19,7 +19,7 @@ bash setup.sh
 
 ## Scan and calibrate
 
-Keep the original `_00_` and `_10_` companions together, with the camera-generated names intact. Start with a folder containing one take, or select the take by its name from the scan. Run from the Ponder360 directory and replace the example paths with your own.
+Keep the camera-generated filenames intact. A 4K take has one `_00_` INSV containing both lens views. A 5.7K take needs its `_00_` and `_10_` companions in the same folder. The scan reports the layout. Select a take by its reported name if the folder has several recordings.
 
 ```sh
 .venv/bin/python workflow.py '/path/to/insv-folder'
@@ -35,7 +35,9 @@ Preparation validates the camera metadata and estimates the seam and gyro alignm
   --output '/path/to/new-calibration-folder'
 ```
 
-Omit `--motion-source` to calibrate both from the same take. Use `--select` or `--motion-select` if either folder has multiple takes. Pass the resulting `profile.json` to `--prepare-only`, `--preview` or `--render` with `--profile`. The profile is tied to the camera's serial and embedded optics. Each take still supplies its own motion samples for leveling. Keep profiles and preparation outputs local.
+Omit both motion options to calibrate from one recording. Use `--select` for the seam reference and `--motion-select` for a separate motion take. If both recordings are in the same folder, `--motion-select` alone selects the motion reference. Choose the seam reference in the capture mode you plan to render. The motion reference can use either supported mode on the same camera.
+
+Pass the resulting `profile.json` to `--prepare-only`, `--preview` or `--render` with `--profile`. A profile from the other capture mode can supply gyro alignment. Preparation then fits this take’s seam from its own footage. Each take supplies its own motion samples for leveling. Keep profiles and preparation outputs local.
 
 ## Preview a source range
 
@@ -47,11 +49,11 @@ A preview makes a tagged 1440×720 H.264 sphere. It uses the original lens frame
   --preview --start-frame 300 --frames 360 --output '/path/to/new-preview-folder'
 ```
 
-Omit `--profile` for a take that can pass independent calibration. Reframe the tagged preview using the same command as a master. Any camera path for a preview uses seconds relative to the preview's first frame. If a lens companion is missing, use the original matching file from the card or another backup. The scan reports the missing lens and skips that take.
+Omit `--profile` for a take that can pass independent calibration. Reframe the tagged preview using the same command as a master. Any camera path for a preview uses seconds relative to the preview's first frame. If the scan reports a missing 5.7K lens companion, use the original matching file from the card or another backup.
 
 ## Render and reframe
 
-Use a fresh output folder. Omit `--profile` if independent preparation passed on this take.
+Use a fresh output folder. Omit `--profile` if independent preparation passed on this take. The master is 3840×1920 H.264 for 4K and 5760×2880 HEVC for 5.7K.
 
 ```sh
 .venv/bin/python workflow.py '/path/to/insv-folder' \
@@ -67,9 +69,9 @@ Remove `--dry-run` to render the portrait. Use `--path examples/slow-turn.csv` i
 
 ## Compatibility and limitations
 
-- The input check accepts the original ONE X in the legacy dual-file mode only. It expects firmware `v1.18.43_build1`, two synchronized 2880×2880 H.264 streams at 30000/1001 fps, a primary AAC track, legacy type-19 lens metadata and the original IMU trailer. Compatibility testing covers one camera body. Other firmware, recording modes, Insta360 models, GoPro `.360` files and platforms need separate work.
+- Supported inputs use the original ONE X firmware `v1.18.43_build1` at 30000/1001 fps. The 4K mode packs both fisheye views into a 3840×1920 H.264 stream. The 5.7K mode uses two synchronized 2880×2880 H.264 streams. Both need the camera’s original AAC track, type-19 lens metadata and IMU trailer. Compatibility testing covers one camera body. Other firmware, frame rates, Insta360 models, GoPro `.360` files and platforms need separate work.
 - Calibration needs visible overlap and distinct camera rotations. Some clips need a matching local profile. Sustained acceleration, weak texture, close parallax, moving objects across a seam, exposure differences and lens coverage can degrade output even after numeric checks pass. Review both seams, the horizon and audio sync.
 - Horizon leveling uses gyro and accelerometer samples. Absolute heading lock, rolling-shutter correction, FlowState and automatic subject tracking are outside this release.
-- Full 5.7K renders require an available HEVC VideoToolbox encoder. Allow roughly 1.5 GB per minute for the master and intermediate combined, plus space for the portrait. The pipeline validates the master tag, frame count, frame rate and the decoded AAC track. Full masters preserve the original AAC, including any peaks present in the source. Preview and portrait outputs re-encode audio, attenuate loud tracks with constant gain and verify that decoded AAC stays at or below −1 dBTP. The portrait is an ordinary, flat video.
+- Full 4K renders use software H.264. Full 5.7K renders use the hardware HEVC encoder. Allow roughly 0.75 GB per minute for the 4K master and intermediate combined, or 1.5 GB per minute for 5.7K, plus space for the portrait. The pipeline validates the master tag, frame count, frame rate and the decoded AAC track. Full masters preserve the original AAC, including any peaks present in the source. Preview and portrait outputs re-encode audio, attenuate loud tracks with constant gain and verify that decoded AAC stays at or below −1 dBTP. The portrait is an ordinary, flat video.
 
 See [verification](VERIFICATION.md) and [dependency licenses](THIRD_PARTY.md). Source is available under the [MIT License](LICENSE).

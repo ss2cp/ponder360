@@ -1,5 +1,13 @@
 # Verification
 
+## Single-file 4K update
+
+Two original 3840×1920 ONE X recordings from one camera were scanned as single-file 4K footage. A separate 5.7K recording from the same camera supplied motion for the 4K seam profile. Both 4K recordings produced tagged 1440×720 previews and 1080×1920 portrait exports. The preview checks covered the start of one recording and a nonzero frame range in the other. Both preview audio tracks matched their source timing by waveform correlation and passed the decoded true-peak check. The 5.7K path also produced a tagged preview from a nonzero frame range using a preexisting 5.7K profile.
+
+The automated checks cover 4K and 5.7K input detection, rejection of an incomplete 5.7K pair, and correct sampling of both halves of a packed frame.
+
+A complete 3,302-frame 4K take rendered as a tagged 3840×1920 H.264 master at 30000/1001 fps with source-matching decoded audio.
+
 ## Preview and audio update
 
 The frame-range tests cover the default preview, bounds checking, matching gravity rows, and frame-by-frame agreement between a seeked stitch and the same frames from a complete synthetic stitch. The audio test renders deliberately over-range AAC, checks decoded true peak after the repair, and verifies that only audio is re-encoded on retry.

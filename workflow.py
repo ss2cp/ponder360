@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pair and process synchronized legacy dual-INSV recordings."""
+"""Scan and stitch original ONE X single-file and dual-file recordings."""
 import argparse
 import csv
 from collections import defaultdict
@@ -13,7 +13,7 @@ import subprocess
 import sys
 
 from audio import mux_review_audio, review_audio, verify_review_audio
-from prepare import FPS, require, tool
+from prepare import DUAL_DIMENSIONS, FPS, PACKED_DIMENSIONS, require, tool
 
 ROOT = Path(__file__).resolve().parent
 
@@ -40,17 +40,21 @@ def group(source):
 def lens_spec(lens00, lens10):
     def video_spec(tracks):
         video = [track for track in tracks if track['codec_type'] == 'video']
-        require(len(video) == 1, 'expected one video track per lens')
+        require(len(video) == 1, 'expected one video track per file')
         track = video[0]
         require(track['codec_name'] == 'h264', 'expected H.264 video')
         return (track['width'], track['height'], Fraction(track['r_frame_rate']),
                 int(track['nb_frames']), Fraction(track['start_time']), Fraction(track['duration']))
 
-    primary, secondary = streams(lens00), streams(lens10)
+    primary = streams(lens00)
     spec = video_spec(primary)
-    require(spec == video_spec(secondary), 'lens geometry, frame rate, frame count or timing mismatch')
-    require(spec[:3] == (2880, 2880, FPS) and spec[4] == 0,
-            'expected two zero-start 2880×2880 feeds at 30000/1001 fps')
+    require(spec[2] == FPS and spec[4] == 0, 'expected zero-start video at 30000/1001 fps')
+    if lens10:
+        require(spec[:2] == DUAL_DIMENSIONS and spec == video_spec(streams(lens10)),
+                'expected matched 2880×2880 feeds with identical frame timing')
+    else:
+        require(spec[:2] != DUAL_DIMENSIONS, 'missing _10 companion for this 5.7K take')
+        require(spec[:2] == PACKED_DIMENSIONS, 'expected single-file 3840×1920 ONE X footage')
     audio = next((track for track in primary if track['codec_type'] == 'audio'), None)
     require(audio and audio['codec_name'] == 'aac' and abs(Fraction(audio['start_time'])) < Fraction(1, 20),
             'primary lens needs a near-zero-start AAC track')
@@ -63,25 +67,27 @@ def scan(source, selection):
     for (folder, name), pair in sorted(group(source).items()):
         if selection and name != selection.upper():
             continue
-        if any(len(pair[lens]) != 1 for lens in ('00', '10')):
-            problems = [f'missing _{lens}' if not pair[lens] else f'ambiguous _{lens}'
-                        for lens in ('00', '10') if len(pair[lens]) != 1]
+        if len(pair['00']) != 1 or len(pair['10']) > 1:
+            problems = [f'ambiguous _{lens}' for lens in ('00', '10') if len(pair[lens]) > 1]
+            if not pair['00']:
+                problems.append('missing _00')
             print(f'{name}: {", ".join(problems)} in {folder}', file=sys.stderr)
             continue
-        lenses = pair['00'][0], pair['10'][0]
+        lenses = pair['00'][0], next(iter(pair['10']), None)
         try:
             count, duration = lens_spec(*lenses)
         except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
             print('Rejected:', name, error, file=sys.stderr)
             continue
-        print(f'{name}: {count} frames @ {FPS}, {float(duration):.6f} s, {folder}', flush=True)
+        layout = '5.7K dual-file' if lenses[1] else '4K single-file'
+        print(f'{name}: {layout}, {count} frames @ {FPS}, {float(duration):.6f} s, {folder}', flush=True)
         candidates.append((name, *lenses, count))
-    require(candidates, 'no usable synchronized dual-INSV pairs')
+    require(candidates, 'no usable ONE X recordings')
     return candidates
 
 
 def single(pairs):
-    require(len(pairs) == 1, 'choose one take with --select or use a folder with one complete pair')
+    require(len(pairs) == 1, 'choose one take with --select or use a folder with one recording')
     return pairs[0]
 
 
@@ -130,16 +136,21 @@ def render(name, lens00, lens10, output, first, stop, width, preview):
     # Seek between native frames. The accurate seek discards the preceding
     # frame and starts at `first`, even with NTSC timestamp rounding.
     seek = max(0, (Fraction(first) - Fraction(1, 2)) / FPS)
-    stitch = [str(binary), str(width), str(height), str(count), str(lens10), str(lens00),
+    stitch = [str(binary), str(width), str(height), str(count), str(lens10 or lens00), str(lens00),
               str(output / 'partner.txt'), str(output / 'gravity.txt'), str(output / 'lens.txt'),
               f'{float(seek):.12f}', ffmpeg]
+    if lens10 is None:
+        stitch.append('packed')
     audio = ['-c:a', 'copy']
     if preview:
         filters = review_audio(lens00, 0, first / FPS, stop / FPS)
         audio = ['-af', filters, '-c:a', 'aac', '-b:a', '192k']
-    video = ['-c:v', 'hevc_videotoolbox', '-b:v', '95M', '-tag:v', 'hvc1']
-    if preview:
+    if not preview and lens10:
+        video = ['-c:v', 'hevc_videotoolbox', '-b:v', '95M', '-tag:v', 'hvc1']
+    else:
         video = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-threads:v', '3', '-tag:v', 'avc1']
+        if not preview:
+            video += ['-maxrate', '50M', '-bufsize', '100M']
     encoded = output / 'encoded.mp4'
     encode = [ffmpeg, '-nostdin', '-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'rgb24',
               '-s', f'{width}x{height}', '-r', str(FPS), '-i', '-', '-i', str(lens00),
@@ -155,7 +166,8 @@ def render(name, lens00, lens10, output, first, stop, width, preview):
         require(process.wait() == 0, 'stitcher did not finish')
     if preview:
         mux_review_audio(encoded, lens00, [filters])
-    label = f'preview {first}-{stop-1}' if preview else '5.7K full 360'
+    resolution = '5.7K' if lens10 else '4K'
+    label = f'preview {first}-{stop-1}' if preview else f'{resolution} full 360'
     master = output / f'{name} - {label}.mp4'
     # Hold the finished name back until tag, frame and audio checks pass.
     tagged = output / '.tagged.mp4'
@@ -187,7 +199,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--prepare-only', action='store_true', help='write numeric calibration outputs')
     mode.add_argument('--calibrate', action='store_true', help='create a reusable local camera profile')
-    mode.add_argument('--render', action='store_true', help='write a stitched 5.7K master')
+    mode.add_argument('--render', action='store_true', help='write a stitched full-resolution master')
     mode.add_argument('--preview', action='store_true', help='render a tagged 1440×720 excerpt')
     parser.add_argument('--start-frame', type=int, help='zero-based first preview frame (default: 0)')
     parser.add_argument('--frames', type=int, help='preview frame count (default: up to 360)')
@@ -205,13 +217,17 @@ def main():
     first, stop = preview_range(count, args.start_frame, args.frames) if args.preview else (0, count)
     output = args.output.expanduser().absolute()
     require(not output.exists() and not output.is_symlink(), 'output folder already exists')
-    cmd = [sys.executable, str(ROOT / 'prepare.py'), '--lens00', str(lens00), '--lens10', str(lens10),
+    cmd = [sys.executable, str(ROOT / 'prepare.py'), '--lens00', str(lens00),
            '--work', str(output), '--fps', str(FPS), '--frames', str(count)]
+    if lens10:
+        cmd += ['--lens10', str(lens10)]
     if args.calibrate:
         cmd.append('--calibrate')
         if args.motion_source or args.motion_select:
             _, m00, m10, motion_count = single(scan((args.motion_source or args.source).expanduser(), args.motion_select))
-            cmd += ['--motion-lens00', str(m00), '--motion-lens10', str(m10), '--motion-frames', str(motion_count)]
+            cmd += ['--motion-lens00', str(m00), '--motion-frames', str(motion_count)]
+            if m10:
+                cmd += ['--motion-lens10', str(m10)]
         subprocess.run(cmd, check=True)
         return
     if args.profile:
@@ -222,7 +238,8 @@ def main():
     if args.preview or args.render:
         if args.preview:
             print(f'Preview source frames [{first}, {stop})', flush=True)
-        render(name, lens00, lens10, output, first, stop, 1440 if args.preview else 5760, args.preview)
+        master_width = 5760 if lens10 else PACKED_DIMENSIONS[0]
+        render(name, lens00, lens10, output, first, stop, 1440 if args.preview else master_width, args.preview)
 
 
 if __name__ == '__main__':

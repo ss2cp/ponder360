@@ -8,10 +8,27 @@ import unittest
 from unittest.mock import patch
 
 from audio import audio_window, mux_review_audio, review_audio, true_peak, verify_review_audio
-from workflow import gravity_csv, preview_range
+from workflow import gravity_csv, lens_spec, preview_range
 
 
 class PreviewTest(unittest.TestCase):
+    def test_input_layout_uses_geometry_before_reporting_a_missing_lens(self):
+        def tracks(width, height):
+            return [dict(codec_type='video', codec_name='h264', width=width, height=height,
+                         r_frame_rate='30000/1001', nb_frames='10', start_time='0', duration='0.333667'),
+                    dict(codec_type='audio', codec_name='aac', start_time='0')]
+
+        with patch('workflow.streams', return_value=tracks(3840, 1920)):
+            count, _ = lens_spec('primary.insv', None)
+            self.assertEqual(count, 10)
+            with self.assertRaisesRegex(ValueError, 'matched 2880'):
+                lens_spec('primary.insv', 'companion.insv')
+        with patch('workflow.streams', return_value=tracks(2880, 2880)):
+            with self.assertRaisesRegex(ValueError, 'missing _10'):
+                lens_spec('primary.insv', None)
+            count, _ = lens_spec('primary.insv', 'companion.insv')
+            self.assertEqual(count, 10)
+
     def test_frame_range_defaults_and_bounds(self):
         self.assertEqual(preview_range(900, None, None), (0, 360))
         self.assertEqual(preview_range(900, 800, None), (800, 900))
@@ -78,6 +95,31 @@ class PreviewTest(unittest.TestCase):
         self.assertEqual(len(full), 5 * frame_bytes)
         self.assertNotEqual(full[frame_bytes:2 * frame_bytes], full[2 * frame_bytes:3 * frame_bytes])
         self.assertEqual(stitch(2, '0.050050000000'), full[2 * frame_bytes:4 * frame_bytes])
+
+    @unittest.skipUnless(Path('bin/stitch').is_file() and shutil.which('ffmpeg'), 'requires the stitcher and FFmpeg')
+    def test_packed_stitch_samples_each_half_in_original_lens_order(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        lens, partner, gravity = (root / file for file in ('lens.txt', 'partner.txt', 'gravity.txt'))
+        lens.write_text('959.5 959.5 980 1\n' * 2)
+        partner.write_text('-1 0 0\n0 1 0\n0 0 -1\n')
+        gravity.write_text('0 1 0\n')
+        source = root / 'source.mp4'
+        ffmpeg = shutil.which('ffmpeg')
+        subprocess.run([ffmpeg, '-nostdin', '-v', 'error', '-f', 'lavfi', '-i',
+                        'color=red:size=1920x1920:rate=30000/1001', '-f', 'lavfi', '-i',
+                        'color=blue:size=1920x1920:rate=30000/1001', '-filter_complex', 'hstack',
+                        '-frames:v', '1', '-c:v', 'libx264', '-preset', 'ultrafast', str(source)], check=True)
+        width, height = 144, 72
+        raw = subprocess.check_output(['bin/stitch', str(width), str(height), '1', str(source), str(source),
+                                       str(partner), str(gravity), str(lens), '0', ffmpeg, 'packed'],
+                                      stderr=subprocess.PIPE)
+        self.assertEqual(len(raw), width * height * 3)
+        first = (height // 2) * width * 3
+        center = first + (width // 2) * 3
+        self.assertGreater(raw[first + 2], 200)
+        self.assertLess(raw[first], 25)
+        self.assertGreater(raw[center], 200)
+        self.assertLess(raw[center + 2], 25)
 
 
 class ReviewAudioTest(unittest.TestCase):
